@@ -7,6 +7,7 @@ import com.streamvault.domain.repository.ProviderRepository
 import com.streamvault.domain.repository.ProviderSetupRequest
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
+import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
@@ -17,15 +18,15 @@ import kotlinx.coroutines.withContext
  *
  * The feed ships inside the APK as an obfuscated asset (maddytv/feed.b64). On first launch this
  * manager decodes it, writes a standard M3U into app storage, and registers it as an ordinary M3U
- * provider so the normal pipeline (groups, favorites, logos, EPG-by-tvg-id) works. [refresh]
- * rewrites the playlist file and re-syncs the provider.
+ * provider so the normal pipeline (groups, favorites, logos, EPG-by-tvg-id) works.
+ *
+ * On every launch it checks whether the bundled feed or the playlist-builder logic changed
+ * (feed hash + [PLAYLIST_VERSION]); if so it rewrites the playlist file and re-syncs the provider,
+ * so updates reach devices that already have the source installed. [refresh] forces the same.
  *
  * The provider id is remembered in a small private SharedPreferences file so we never create a
  * duplicate source. The playlist file lives in its own files/maddytv/ folder, which the app's
  * imported-M3U cleanup (files/m3u_*.m3u) never touches.
- *
- * NOTE: today [loadFeedText] reads the bundled asset, so [refresh] is idempotent. The in-app
- * scraper (next phase) will swap in a freshly scraped / downloaded feed here; nothing else changes.
  */
 @Singleton
 class MaddyTVFeedManager @Inject constructor(
@@ -51,17 +52,30 @@ class MaddyTVFeedManager @Inject constructor(
     }
 
     /**
-     * Guarantees the MaddyTV provider exists. Creates it on first run; a no-op afterwards.
+     * Guarantees the MaddyTV provider exists and its playlist matches the current feed + builder.
+     * Creates it on first run; re-syncs in place when the feed or builder version changed.
      * @return the provider id, or -1 if the feed could not be loaded/registered.
      */
     suspend fun ensurePreloaded(): Long = withContext(Dispatchers.IO) {
-        val existing = providerId
-        if (existing > 0 && providerRepository.getProvider(existing) != null) return@withContext existing
-        createProvider()
+        val id = providerId
+        if (id <= 0 || providerRepository.getProvider(id) == null) return@withContext createProvider()
+
+        // Provider exists — only redo the work when something actually changed.
+        val feedText = runCatching { loadFeedText() }.getOrNull() ?: return@withContext id
+        val feedHash = sha256(feedText)
+        val stale = prefs.getString(KEY_FEED_HASH, null) != feedHash ||
+            prefs.getInt(KEY_PLAYLIST_VERSION, 0) != PLAYLIST_VERSION
+        if (!stale) return@withContext id
+
+        val m3u = buildM3u(feedText) ?: return@withContext id
+        writePlaylist(m3u)
+        providerRepository.refreshProviderData(id, force = true)
+        remember(feedHash)
+        id
     }
 
     /**
-     * Rebuilds the playlist file from the current feed and re-syncs the provider.
+     * Rebuilds the playlist file from the current feed and re-syncs the provider, unconditionally.
      * @return true when the provider was refreshed (or created) successfully.
      */
     suspend fun refresh(): Boolean = withContext(Dispatchers.IO) {
@@ -70,17 +84,17 @@ class MaddyTVFeedManager @Inject constructor(
             id = createProvider()
             if (id <= 0) return@withContext false
         }
-        val m3u = loadPlaylistText() ?: return@withContext false
+        val feedText = runCatching { loadFeedText() }.getOrNull() ?: return@withContext false
+        val m3u = buildM3u(feedText) ?: return@withContext false
         writePlaylist(m3u)
-        when (providerRepository.refreshProviderData(id, force = true)) {
-            is Result.Success -> true
-            is Result.Error -> false
-            Result.Loading -> false
-        }
+        val ok = providerRepository.refreshProviderData(id, force = true) is Result.Success
+        if (ok) remember(sha256(feedText))
+        ok
     }
 
     private suspend fun createProvider(): Long {
-        val m3u = loadPlaylistText() ?: return -1L
+        val feedText = runCatching { loadFeedText() }.getOrNull() ?: return -1L
+        val m3u = buildM3u(feedText) ?: return -1L
         writePlaylist(m3u)
         val playlistUrl = "file://" + playlistFile.absolutePath.replace(File.separatorChar, '/')
         return when (
@@ -92,11 +106,14 @@ class MaddyTVFeedManager @Inject constructor(
             )
         ) {
             is Result.Success -> {
-                prefs.edit().putLong(KEY_PROVIDER_ID, result.data.id).apply()
+                prefs.edit()
+                    .putLong(KEY_PROVIDER_ID, result.data.id)
+                    .putInt(KEY_PLAYLIST_VERSION, PLAYLIST_VERSION)
+                    .apply()
+                remember(sha256(feedText))
                 result.data.id
             }
             is Result.Error -> {
-                // Roll back the orphan file so a failed setup does not leave clutter.
                 if (playlistFile.exists()) playlistFile.delete()
                 -1L
             }
@@ -104,15 +121,20 @@ class MaddyTVFeedManager @Inject constructor(
         }
     }
 
-    /** Decodes the bundled feed and builds the M3U text, or null when the asset is unreadable. */
-    private fun loadPlaylistText(): String? = runCatching {
-        val feed = MaddyTVFeedDecoder.decode(loadFeedText())
-        MaddyTVPlaylistBuilder.buildM3u(feed)
-    }.getOrNull()
+    private fun remember(feedHash: String) {
+        prefs.edit()
+            .putString(KEY_FEED_HASH, feedHash)
+            .putInt(KEY_PLAYLIST_VERSION, PLAYLIST_VERSION)
+            .apply()
+    }
 
     /** The raw feed text. Reads the bundled asset; the in-app scraper will replace this source. */
     private fun loadFeedText(): String =
         context.assets.open(ASSET_PATH).bufferedReader(Charsets.UTF_8).use { it.readText() }
+
+    private fun buildM3u(feedText: String): String? = runCatching {
+        MaddyTVPlaylistBuilder.buildM3u(MaddyTVFeedDecoder.decode(feedText))
+    }.getOrNull()
 
     /** Atomic replace: write a temp file then rename over the target. */
     private fun writePlaylist(m3u: String) {
@@ -124,10 +146,24 @@ class MaddyTVFeedManager @Inject constructor(
         }
     }
 
+    private fun sha256(text: String): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(text.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
     companion object {
         const val PROVIDER_NAME = "MaddyTV"
+
+        /**
+         * Bump whenever the playlist-builder output format changes (new categories, attribute
+         * changes, etc.) so already-installed sources get rebuilt on next launch.
+         */
+        const val PLAYLIST_VERSION = 1
+
         private const val PREFS_NAME = "maddytv_feed"
         private const val KEY_PROVIDER_ID = "provider_id"
+        private const val KEY_FEED_HASH = "feed_hash"
+        private const val KEY_PLAYLIST_VERSION = "playlist_version"
         private const val DIR_NAME = "maddytv"
         private const val PLAYLIST_NAME = "maddytv.m3u"
         private const val ASSET_PATH = "maddytv/feed.b64"

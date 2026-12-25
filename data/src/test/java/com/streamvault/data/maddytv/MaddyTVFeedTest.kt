@@ -39,7 +39,7 @@ class MaddyTVFeedTest {
             "#EXTVLCOPT:http-referrer=https://bhoomtv.me/",
             "https://example.com/a.m3u8",
             "#EXTINF:-1 tvg-id=\"896\" tvg-logo=\"https://example.com/s.png\" " +
-                "group-title=\"Movies\",Sun TV HD (1080p)",
+                "group-title=\"Movies;Premium\",Sun TV HD (1080p)",
             "#KODIPROP:inputstream.adaptive.manifest_type=mpd",
             "#KODIPROP:inputstream.adaptive.license_type=org.w3.clearkey",
             "#KODIPROP:inputstream.adaptive.license_key=" +
@@ -61,6 +61,16 @@ class MaddyTVFeedTest {
         assertThat(m3u).contains("group-title=\"Tamil\",Aastha Tamil\n")
         // Tamil group comes before Movies group.
         assertThat(m3u.indexOf("Aastha Tamil")).isLessThan(m3u.indexOf("Sun TV HD"))
+    }
+
+    @Test
+    fun `premium channels get an extra Premium category and keep their original group`() {
+        val m3u = MaddyTVPlaylistBuilder.buildM3u(sampleFeed())
+        // kollywood-plus is a curated premium slug -> original group PLUS Premium.
+        assertThat(m3u).contains("group-title=\"Movies;Premium\",Sun TV HD")
+        // aastha-tamil is not premium -> its group is left untouched.
+        assertThat(m3u).contains("group-title=\"Tamil\",Aastha Tamil")
+        assertThat(m3u).doesNotContain("group-title=\"Tamil;Premium\"")
     }
 
     @Test

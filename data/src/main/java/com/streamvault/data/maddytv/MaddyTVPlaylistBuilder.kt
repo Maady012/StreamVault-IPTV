@@ -17,6 +17,41 @@ object MaddyTVPlaylistBuilder {
     private const val REFERER = "https://bhoomtv.me/"
     private const val EXTINF = "#EXTINF:-1 "
 
+    /** Extra category tag added on top of a channel's original group(s). */
+    private const val PREMIUM_GROUP = "Premium"
+
+    /**
+     * Curated "Premium" channels — the major networks across Tamil, Infotainment and English.
+     * Each gets an extra `Premium` category tag; they ALSO remain in their original groups.
+     * Edit this set (by slug) to change what appears in the Premium folder.
+     */
+    private val PREMIUM_SLUGS: Set<String> = setOf(
+        // Tamil premium networks
+        "kollywood-plus",   // Sun TV HD
+        "kollywood-tv",     // Star Vijay HD
+        "colors-tamil-hd",  // Colors Tamil HD
+        "tamil-thirai",     // Zee Thirai
+        "jaya-tv-hd",       // Jaya TV HD
+        "kalaignar-tv",     // Kalaignar TV
+        "raj-digital-plus", // Raj Digital Plus
+        "polimer-tv",       // Polimer TV
+        // Discovery family
+        "discovery-channel", "discovery-hd", "discovery-tamil", "discovery-tamil-2",
+        "investigation-discovery-hd", "discovery-science", "discovery-turbo",
+        "discovery-turbo-tv", "discovery-kids",
+        // Animal Planet
+        "animal-planet", "animal-planet-hd",
+        // History family
+        "history", "history-2", "history-tv18-hd", "history-warfare", "history-connect",
+        "history-hunters", "modern-marvels", "alone-by-history",
+        "modern-innovations-by-history", "xtreme-outdoor-by-history",
+        // TLC / National Geographic / Food / Crime / Travel
+        "tlc", "tlc-hd", "national-geographic", "food-network",
+        "ae-crime-360", "crime-investigation", "travelxp-hd-eng", "travelxp-4k-hdr",
+        // English premium
+        "hallmark-channel", "hallmark-family", "hallmark-mystery", "lifetime"
+    )
+
     /** Builds the full M3U document. Channels with a blank URL are skipped. */
     fun buildM3u(feed: MaddyTVFeed): String {
         val byGroup = HashMap<String, MutableList<MaddyTVChannel>>()
@@ -39,7 +74,11 @@ object MaddyTVPlaylistBuilder {
                 val qualitySuffix = ch.quality?.takeIf { it > 0 }?.let { " (${it}p)" }.orEmpty()
                 val tvgId = sanitizeAttr(ch.tvgId.ifBlank { "bh.${ch.slug}" })
                 val logo = sanitizeAttr(ch.logo)
-                val groupTitle = sanitizeAttr(group)
+                // Premium channels carry their original group PLUS a "Premium" secondary tag,
+                // so they appear in the Premium folder and stay in their original folder.
+                val groupTitleValue =
+                    if (ch.slug in PREMIUM_SLUGS) "$group;$PREMIUM_GROUP" else group
+                val groupTitle = sanitizeAttr(groupTitleValue)
                 val name = sanitizeValue(ch.name.ifBlank { ch.slug })
                 sb.append(EXTINF)
                     .append("tvg-id=\"").append(tvgId).append("\" ")
