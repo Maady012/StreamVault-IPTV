@@ -33,6 +33,9 @@ jobs:
       - name: Build debug APK
         run: ./gradlew --console=plain --stacktrace :app:assembleDebug
 
+      - name: Run MaddyTV unit tests
+        run: ./gradlew --console=plain --stacktrace :data:testDebugUnitTest --tests "*MaddyTVFeedTest"
+
       - name: Locate APK
         id: apk
         shell: bash
