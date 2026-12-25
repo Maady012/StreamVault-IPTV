@@ -52,6 +52,10 @@ class StreamVaultApp : Application(), SingletonImageLoader.Factory {
     @Inject
     lateinit var databaseStartupCoordinator: DatabaseStartupCoordinator
 
+    // Lazy: only constructed when the first-launch preload actually runs.
+    @Inject
+    lateinit var maddyTVFeedManager: dagger.Lazy<com.streamvault.data.maddytv.MaddyTVFeedManager>
+
     @Inject
     lateinit var preferencesRepository: PreferencesRepository
 
@@ -115,6 +119,8 @@ class StreamVaultApp : Application(), SingletonImageLoader.Factory {
                 .filterIsInstance<DatabaseStartupState.Ready>()
                 .first()
             appStartupCoordinator.startProcessMaintenance()
+            // Preload the built-in MaddyTV channel source once the database is ready.
+            runCatching { maddyTVFeedManager.get().ensurePreloaded() }
         }
     }
 
